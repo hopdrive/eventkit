@@ -73,12 +73,14 @@ exports[`published API surface (value exports per subpath) > matches the frozen 
     "netlifyV2Platform",
   ],
   "./plugins": [
+    "REDACTED",
     "batch",
     "correlationResolver",
     "createTokenCodec",
     "grafana",
     "graphqlSink",
     "hopdriveLoopGuard",
+    "isDefaultSensitiveName",
     "loopGuard",
     "observability",
     "sentry",
@@ -95,7 +97,9 @@ exports[`published API surface (value exports per subpath) > matches the frozen 
     "loopGuard",
   ],
   "./plugins/observability": [
+    "REDACTED",
     "graphqlSink",
+    "isDefaultSensitiveName",
     "observability",
   ],
   "./plugins/observability/graphql-sink": [

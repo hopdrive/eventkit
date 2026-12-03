@@ -232,7 +232,7 @@ Generic and config-driven, registered via `kit.use(plugin, config?)`. I/O plugin
 
 | Plugin | Subpath | Registers |
 |---|---|---|
-| `observability` | `/plugins/observability` | `{ sink, strict?, persistJobsAtStart? }`. Buffers Invocation→Event→Job and writes it at invocation end (after the response, where the platform allows) |
+| `observability` | `/plugins/observability` | `{ sink, strict?, persistJobsAtStart?, redact?, captureRawBody? }`. Buffers Invocation→Event→Job and writes it at invocation end (after the response, where the platform allows) |
 | `graphqlSink` | `/plugins/observability/graphql-sink` | the built-in observability `sink` (bulk-upsert to Hasura, one request per batch) |
 | `batch` | `/plugins/batch` | `{ store, logFlush? }`. Durability. `requires:['source:hasura']` |
 | `loopGuard` | `/plugins/loop-guard` | `{ field?, serviceId?, codec? }`. Inbound provenance into `envelope.meta` |
@@ -243,6 +243,36 @@ Generic and config-driven, registered via `kit.use(plugin, config?)`. I/O plugin
 > the job stays batch-unaware. A built-in `graphqlBatchJobStore` is *planned*. Until then,
 > provide your own `store.update(id, fields)`. These plugins are generic (ADR-024), so
 > there's no separate `@hopdrive/app-eventkit` package. HopDrive just supplies config presets.
+
+### What observability stores from the request
+
+`observability` writes `RequestContext.meta` (headers, query, raw body) to
+`invocations.context_data` and the source payload to `source_event_payload`. Before any
+sink sees them (every write: job-start, periodic and final):
+
+- **Sensitive headers and query params are redacted.** The key stays, the value becomes
+  `'[redacted]'`. Default denylist (case-insensitive): `passphrase`, `authorization`,
+  `proxy-authorization`, `cookie`, `set-cookie`, and any name containing `secret`,
+  `signature`, `token` (except `x-hasura-tracking-token`), `api-key` or `apikey`.
+- **`rawBody` is not stored** unless you pass `captureRawBody: true` (e.g. to debug a
+  webhook signature). It stays on `meta`, so signature verification is unaffected.
+- **`source_event_payload` is never left out** (the column is `jsonb NOT NULL`). With
+  `captureSourcePayload: false` it holds `{ redacted: true, reason: 'capture-disabled' }`.
+
+```ts
+kit.use(observability, {
+  sink,
+  redact: {
+    headers: ['x-partner-key', /^x-acme-/], // added to the defaults
+    // extendDefaults: false,               // replace the defaults instead
+    payload: p => ({ ...p, accountNumber: '[redacted]' }), // stored copy only
+  },
+});
+```
+
+`redact.payload` returning `null`/`undefined` stores
+`{ redacted: true, reason: 'redact-payload' }`; a throw stores `reason: 'redact-error'`;
+no payload at all stores `reason: 'empty'`.
 
 ## Observability console
 
