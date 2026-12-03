@@ -24,12 +24,20 @@ import type {
   SourceMeta,
 } from '../../core/index.js';
 import { safeSerialize } from './serialize.js';
+import { payloadPlaceholder, redactRequestMeta, sensitiveNameMatcher, type RedactConfig } from './redact.js';
 import { randomId } from '../../core/ids.js';
 
 // Re-export the built-in GraphQL sink so the plugin + its default sink import from
 // ONE path: `import { observability, graphqlSink } from 'eventkit/plugins/observability'`.
 // (Also available standalone at `eventkit/plugins/observability/graphql-sink`.)
 export { graphqlSink, type GraphqlSinkConfig, type StatusMap } from './graphql-sink.js';
+export {
+  REDACTED,
+  isDefaultSensitiveName,
+  type PayloadPlaceholder,
+  type RedactConfig,
+  type RedactName,
+} from './redact.js';
 
 const newId = (): string => randomId('obs');
 
@@ -131,8 +139,30 @@ export interface ObservabilityConfig {
    * Ignored when `strict` is set (the error is rethrown to `onError` instead).
    */
   onSinkError?: (err: unknown, ctx: { invocationId: string; final: boolean }) => void;
-  /** Capture the raw source payload as `source_event_payload`. Default true. */
+  /**
+   * Capture the raw source payload as `source_event_payload`. Default true. When false
+   * the column gets the placeholder `{ redacted: true, reason: 'capture-disabled' }`
+   * (it is `jsonb NOT NULL`, so it is never left out). See `redact.payload` to store a
+   * redacted copy instead.
+   */
   captureSourcePayload?: boolean;
+  /**
+   * Store `RequestContext.meta.rawBody` (the exact request bytes) in `context_data`.
+   * Default **false**: the raw body repeats the payload, secrets included, and is only
+   * useful for debugging webhook signatures or replaying a signed webhook. It stays on
+   * `meta` either way, so signature verification is unaffected.
+   */
+  captureRawBody?: boolean;
+  /**
+   * What to strip before anything reaches the sink (`context_data`, `source_event_payload`,
+   * every flush). By default sensitive request headers and query params keep their key
+   * with the value `'[redacted]'`: `passphrase`, `authorization`, `proxy-authorization`,
+   * `cookie`, `set-cookie`, and any name containing `secret`, `signature`, `token` (except
+   * `x-hasura-tracking-token`), `api-key` or `apikey`. Add names with `redact.headers`,
+   * replace the defaults with `extendDefaults: false`, and redact the payload with
+   * `redact.payload`.
+   */
+  redact?: RedactConfig;
   /** Capture serializable job metadata as `job_options`. Default true. */
   captureJobMetadata?: boolean;
   /** Capture error stacks. Default true. */
@@ -206,7 +236,10 @@ export function observability(config: ObservabilityConfig): EventKitPlugin {
   if (typeof config?.sink !== 'function') {
     throw new Error('observability() requires a `sink` function to flush records (e.g. graphqlSink(...)).');
   }
-  const captureSourcePayload = config.captureSourcePayload !== false;
+  const captureSourcePayload = config.captureSourcePayload !== false && config.redact?.payload !== false;
+  const redactPayload = typeof config.redact?.payload === 'function' ? config.redact.payload : undefined;
+  const captureRawBody = config.captureRawBody === true;
+  const sensitiveName = sensitiveNameMatcher(config.redact);
   const persistJobsAtStart: 'auto' | 'await' | 'background' | false =
     config.persistJobsAtStart === false
       ? false
@@ -254,6 +287,21 @@ export function observability(config: ObservabilityConfig): EventKitPlugin {
       buf.eventIdByName.set(eventName, rec.id);
     }
     return rec;
+  };
+
+  // `source_event_payload` is `jsonb NOT NULL`: always an object, never null or missing.
+  const storedPayload = (payload: unknown): unknown => {
+    if (!captureSourcePayload) return payloadPlaceholder('capture-disabled');
+    let value = payload;
+    if (redactPayload && value != null) {
+      try {
+        value = redactPayload(value);
+      } catch {
+        return payloadPlaceholder('redact-error');
+      }
+      if (value == null) return payloadPlaceholder('redact-payload');
+    }
+    return safeSerialize(value, serOpts) ?? payloadPlaceholder('empty');
   };
 
   const buildBatch = (buf: Buffer): ObservabilityBatch => ({
@@ -342,10 +390,10 @@ export function observability(config: ObservabilityConfig): EventKitPlugin {
       if (meta.sourceUserEmail) invocation.source_user_email = meta.sourceUserEmail;
       if (meta.sourceUserRole) invocation.source_user_role = meta.sourceUserRole;
       if (meta.sourceJobId) invocation.source_job_id = meta.sourceJobId;
-      if (captureSourcePayload && ctx.envelope.payload !== undefined) {
-        invocation.source_event_payload = safeSerialize(ctx.envelope.payload, serOpts);
+      invocation.source_event_payload = storedPayload(ctx.envelope.payload);
+      if (ctx.request.meta !== undefined) {
+        invocation.context_data = safeSerialize(redactRequestMeta(ctx.request.meta, { sensitive: sensitiveName, captureRawBody }), serOpts);
       }
-      if (ctx.request.meta !== undefined) invocation.context_data = safeSerialize(ctx.request.meta, serOpts);
 
       const buf: Buffer = {
         invocation,
