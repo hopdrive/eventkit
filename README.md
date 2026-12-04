@@ -224,6 +224,50 @@ kit** (the positional arg to `createEventKit`).
   `{ message, extensions: { code? } }` (no dedicated action platform). The bespoke `app-*`
   endpoints get *converted* to actions over time (see the migration playbook), not migrated.
 
+  **Passphrase (ADR-046).** `hasuraAction({ passphrase: { header, secret } })` refuses
+  anything that isn't Hasura before detection: 405 for a non-POST, 500 when `secret` is
+  unset (so broken config doesn't read as an attack), and 401 for a wrong or missing header,
+  compared in constant time. `secret` may be a function, read per request. Pair it with
+  `forward_client_headers: false` on the action, so the header can only come from Hasura.
+  `ctx.sessionVariables.claims` holds every session variable, keys lowercased, for claims
+  beyond role, user id and email. What those claims mean is the application's business.
+
+  **Error codes (ADR-046).** `ActionError` leaves `code` free-form. `ACTION_ERROR_CODES`
+  (from `eventkit/sources/hasura`) is the list to pick from, so a client can act on any
+  action's failure without knowing which service sent it:
+
+  | Code | The caller should |
+  |---|---|
+  | `action_unauthenticated`, `action_forbidden` | sign in again |
+  | `action_invalid_input`, `action_not_found`, `action_conflict` | show the error |
+  | `action_upstream_failed`, `action_failed` | retry |
+
+  `ActionFailure(code, message)` is an `ActionError` limited to those codes.
+  `toActionFailure(error)` reads a listed code back from anything thrown, including a failed
+  job's `SerializedError`, and maps everything else to `action_failed`. `actionOk` and
+  `actionFail` build an `ActionResult` for jobs that return failure as data.
+
+  ```ts
+  import { hasuraAction, toActionFailure, ActionFailure } from 'hopdrive-eventkit/sources/hasura';
+
+  const kit = createEventKit(hasuraAction({ passphrase: { header: 'passphrase', secret: () => process.env.HDB_EVT_SEC } }))
+    .use(netlifyV2Platform)
+    .registerEvents(events);
+
+  export default kit.handler({
+    after: {
+      fromResults: result => {
+        const failed = result.events.flatMap(e => e.jobs).find(j => j.status !== 'completed');
+        if (failed) {
+          const { code, message } = toActionFailure(failed.error);
+          throw new ActionFailure(code, message);
+        }
+        return result.events[0]?.jobs[0]?.output;
+      },
+    },
+  });
+  ```
+
 ## Plugins
 
 Generic and config-driven, registered via `kit.use(plugin, config?)`. I/O plugins take an

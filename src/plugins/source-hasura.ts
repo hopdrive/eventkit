@@ -19,6 +19,18 @@ export {
 export { hasuraEvent, type HasuraEventSource, type HasuraEventConfig } from './source-hasura-event/index.js';
 export { hasuraCron, type HasuraCronSource, type HasuraCronConfig } from './source-hasura-cron/index.js';
 export { hasuraAction, type HasuraActionSource, type HasuraActionConfig } from './source-hasura-action/index.js';
+export {
+  ACTION_ERROR_CODES,
+  ActionFailure,
+  actionOk,
+  actionFail,
+  isActionErrorCode,
+  toActionFailure,
+  type ActionErrorCode,
+  type ActionResult,
+  type ActionResultFailure,
+} from './source-hasura-action/errors.js';
+export type { HasuraPassphraseCheck } from './hasura-shared/passphrase.js';
 export { collectTokenCandidates, type HasuraTokenDiscoveryConfig } from './hasura-shared/token-discovery.js';
 export {
   hasuraChainedClient,

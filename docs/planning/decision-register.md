@@ -490,6 +490,17 @@ Confirm the optional set: `description, tags, owner, flowHints, deprecated, rela
 - **Removed.** `ResolveFunction` / `RespondFunction` / `FlowResponseKind` / `KitEventDescription.response`; the response-kind field in `describe()` and flow output; and the `expectFlow(...).respondsWith(...)` test assertion. Nothing describes a module reply anymore because modules no longer reply.
 **Blast radius:** `EventModule` (drops `resolve`/`respond`/`response`, `jobs` required) + the register/validate guard that throws on their presence; `kit.ts` handler signature (`before`/`after`, `HandlerShortCircuit`, `ResponseWire`) + the handler-creation validator (mutual-exclusivity, `deferredResponse`×`fromResults` rejection) + the settle-time reply assembly (framework-500 skip, pre-dispatch-rejection precedence); core types (delete `ResolveFunction`/`RespondFunction`/`FlowResponseKind`, `KitEventDescription.response`); `describe()`/`./flow` output (drop response-kind); `./testing` (`respondsWith` removed); and the guide (webhook + hasuraAction sections rewritten around `after`, ADR-026/029 marked superseded).
 
+### D43. Action handler conventions: where the error codes, passphrase check and claims live [added 2026-12-04]
+**Question:** Every HopDrive action handler repeated the same things: a `before` hook comparing a `passphrase` header, its own reading of `session_variables`, and its own `ActionError` codes (config `unauthorized`, accounts `forbidden`). The driver app classifies failures by code and retries any it doesn't know, so a permission refusal from one of those services would retry forever. The driver-app work put the shared versions in `@hopdrive/sdk-auth/actions`, and a first cut moved them to a new top-level `eventkit/actions`. Which parts belong in eventkit, and where?
+**Origin:** Rob, reviewing hopdrive/sdk#9717: action conventions shouldn't live in an auth package, and shouldn't make eventkit Hasura-specific. Checked against §2.1, ADR-027 and ADR-039.
+**Decision:** ✅ **RESOLVED 2026-12-04 (ADR-046).** No new top-level module. The `hasuraAction` source owns what is Hasura's:
+- `ACTION_ERROR_CODES`, `ActionFailure` (an `ActionError` limited to those codes), `toActionFailure`, `actionOk`/`actionFail`, exported from `./sources/hasura`. They are generic categories (auth, validation, retry), not business rules.
+- `hasuraAction({ passphrase: { header, secret } })` rejects in `normalize` with a `ClientError` (the ADR-030 mechanism): 405 non-POST, 500 no secret, 401 wrong header, constant-time compare. Platforms now put the HTTP `method` on `request.meta` beside headers and query.
+- `ctx.sessionVariables.claims` carries every session variable, lowercased (ADR-039: the source owns the payload shape).
+
+HopDrive's own rules stay out (§2.1): driver roles, the driver-id claim and customer access belong to `@hopdrive/sdk-auth/access`, and input checks to the services.
+**Blast radius:** `source-hasura-action` (config, `errors.ts`), `hasura-shared` (`passphrase.ts`, `actionSession`), `platform-shared` (`method`), `HasuraActionSession` (+`claims`), the `./sources/hasura` and `./sources` surface.
+
 ## Decision dependency map (what unblocks what)
 
 ```
