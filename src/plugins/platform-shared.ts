@@ -69,9 +69,22 @@ export const queryOf = (event: unknown): Record<string, string> => {
   return out;
 };
 
-/** Stash headers, query params (+ raw body when available) on RequestContext.meta so sources (e.g. webhook) can read them. */
+/**
+ * The HTTP method, uppercased, or undefined when the event doesn't say: classic Netlify
+ * and API Gateway v1 (`httpMethod`), a Web `Request` (`method`), API Gateway v2
+ * (`requestContext.http.method`).
+ */
+const methodOf = (event: unknown): string | undefined => {
+  const e = event as { httpMethod?: unknown; method?: unknown; requestContext?: { http?: { method?: unknown } } } | undefined;
+  const m = e?.httpMethod ?? e?.method ?? e?.requestContext?.http?.method;
+  return typeof m === 'string' && m ? m.toUpperCase() : undefined;
+};
+
+/** Stash headers, query params, the method (+ raw body when available) on RequestContext.meta so sources (e.g. webhook) can read them. */
 export const requestMeta = (event: unknown): Record<string, unknown> => {
   const meta: Record<string, unknown> = { headers: extractHeaders(event), query: queryOf(event) };
+  const method = methodOf(event);
+  if (method) meta['method'] = method;
   const raw = rawBodyOf(event);
   if (raw !== undefined) meta['rawBody'] = raw;
   return meta;
@@ -106,6 +119,8 @@ export const extractV2Payload = async (request: unknown): Promise<unknown> => {
 /** RequestContext.meta for a v2 `Request`: headers + query + the `rawBody` cached by `extractV2Payload` (needed for HMAC verify). */
 export const v2Meta = (request: unknown): Record<string, unknown> => {
   const meta: Record<string, unknown> = { headers: extractHeaders(request), query: queryOf(request) };
+  const method = methodOf(request);
+  if (method) meta['method'] = method;
   const raw = request && typeof request === 'object' ? V2_RAW_BODY.get(request) : undefined;
   if (raw !== undefined) meta['rawBody'] = raw;
   return meta;

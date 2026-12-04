@@ -25,6 +25,7 @@ import type {
 } from './types.js';
 import { columnAdded, columnChanged, columnRemoved, getNewRow, getOldRow, getOperation, getSession } from './payload.js';
 import { collectTokenCandidates, type HasuraTokenDiscoveryConfig } from './token-discovery.js';
+import { checkHasuraPassphrase, type HasuraPassphraseCheck } from './passphrase.js';
 import { randomId as sharedRandomId } from '../../core/ids.js';
 
 const randomId = (): string => sharedRandomId('hasura');
@@ -191,10 +192,17 @@ export function buildHasuraCronHandlerContext(
 /** Session identity from the lowercase `x-hasura-*` keys (null when absent). */
 function actionSession(payload: HasuraActionPayload | undefined): HasuraActionSession {
   const s = (payload?.session_variables ?? {}) as Record<string, string | undefined>;
+  // Hasura sends lowercase keys. A fixture or hand-built caller might not, and a case
+  // mismatch that reads as "no claim" is the bug this guards against.
+  const claims: Record<string, string> = {};
+  for (const [key, value] of Object.entries(s)) {
+    if (typeof value === 'string') claims[key.toLowerCase()] = value;
+  }
   return {
-    role: s['x-hasura-role'] ?? null,
-    userId: s['x-hasura-user-id'] ?? null,
-    email: s['x-hasura-user-email'] ?? null,
+    role: claims['x-hasura-role'] ?? null,
+    userId: claims['x-hasura-user-id'] ?? null,
+    email: claims['x-hasura-user-email'] ?? null,
+    claims,
   };
 }
 
@@ -216,8 +224,10 @@ const actionFields = (envelope: EventEnvelope<HasuraActionPayload>) => {
 export function normalizeHasuraAction(
   raw: unknown,
   request: RequestContext,
-  config: HasuraTokenDiscoveryConfig = {},
+  config: HasuraTokenDiscoveryConfig & { passphrase?: HasuraPassphraseCheck } = {},
 ): EventEnvelope<HasuraActionPayload> {
+  // ADR-046: refuse anything that isn't Hasura before reading the payload at all.
+  if (config.passphrase) checkHasuraPassphrase(config.passphrase, request);
   const payload = (raw ?? {}) as HasuraActionPayload;
   const correlationId = asCorrelationId(request.correlationId ?? randomId());
   const session = (payload?.session_variables ?? {}) as Record<string, string | undefined>;

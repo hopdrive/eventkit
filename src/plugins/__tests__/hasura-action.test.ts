@@ -16,20 +16,39 @@ const loginPayload = (input: Record<string, unknown> = { email: 'a@b.co', passwo
 const actionEvent = (payload: unknown) => ({ httpMethod: 'POST', body: JSON.stringify(payload) });
 
 describe('hasuraAction source — payload parse + session extraction (§7.2)', () => {
-  it('exposes actionName, input, sessionVariables (role/userId/email), requestQuery', () => {
+  it('exposes actionName, input, sessionVariables (role/userId/email + every claim), requestQuery', () => {
     const ctx = buildDetectorContextFor<HasuraActionContext>(hasuraAction, loginPayload());
     expect(ctx.actionName).toBe('login');
     expect(ctx.input).toEqual({ email: 'a@b.co', password: 'pw' });
-    expect(ctx.sessionVariables).toEqual({ role: 'user', userId: '42', email: 'a@b.co' });
+    expect(ctx.sessionVariables).toEqual({
+      role: 'user',
+      userId: '42',
+      email: 'a@b.co',
+      claims: { 'x-hasura-role': 'user', 'x-hasura-user-id': '42', 'x-hasura-user-email': 'a@b.co' },
+    });
     expect(ctx.requestQuery).toMatch(/^mutation/);
     // sourceType is the request/response class
     expect(ctx.sourceType).toBe('action');
   });
 
+  it('carries claims the shape does not name, with keys lowercased (ADR-046)', () => {
+    const ctx = buildDetectorContextFor<HasuraActionContext>(hasuraAction, {
+      action: { name: 'ping' },
+      input: {},
+      session_variables: { 'X-Hasura-Role': 'driver', 'x-hasura-driver-id': '17', 'x-hasura-allowed-customers': '{1,2}' },
+    });
+    expect(ctx.sessionVariables.role).toBe('driver');
+    expect(ctx.sessionVariables.claims).toEqual({
+      'x-hasura-role': 'driver',
+      'x-hasura-driver-id': '17',
+      'x-hasura-allowed-customers': '{1,2}',
+    });
+  });
+
   it('handler context carries the same action data; missing session → nulls', () => {
     const hctx = buildHandlerContextFor<HasuraActionHandlerContext>(hasuraAction, { action: { name: 'ping' }, input: {} });
     expect(hctx.actionName).toBe('ping');
-    expect(hctx.sessionVariables).toEqual({ role: null, userId: null, email: null });
+    expect(hctx.sessionVariables).toEqual({ role: null, userId: null, email: null, claims: {} });
     expect(hctx.requestQuery).toBeUndefined();
   });
 });

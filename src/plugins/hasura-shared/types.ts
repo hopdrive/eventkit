@@ -101,6 +101,12 @@ export interface HasuraActionSession {
   role: string | null;
   userId: string | null;
   email: string | null;
+  /**
+   * Every session variable Hasura sent, keys lowercased, string values only. Claims this
+   * shape doesn't name (an app's own `x-hasura-*` claims) are read from here. They are
+   * the application's to interpret; the source only carries them.
+   */
+  claims: Readonly<Record<string, string>>;
 }
 
 /** What a `hasuraAction.detector` receives — typically matches `ctx.actionName`. */

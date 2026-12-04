@@ -23,14 +23,24 @@ import type { HasuraActionPayload, HasuraActionContext, HasuraActionHandlerConte
 import { normalizeHasuraAction, buildHasuraActionDetectorContext, buildHasuraActionHandlerContext } from '../hasura-shared/adapter.js';
 import { callableSource, authoringHelper } from '../hasura-shared/callable-source.js';
 import type { HasuraTokenDiscoveryConfig } from '../hasura-shared/token-discovery.js';
+import type { HasuraPassphraseCheck } from '../hasura-shared/passphrase.js';
 
-/** Source config for `hasuraAction` — the second arg of `createEventKit`. */
-export type HasuraActionConfig = HasuraTokenDiscoveryConfig;
+/** Source config for `hasuraAction(config)`. */
+export type HasuraActionConfig = HasuraTokenDiscoveryConfig & {
+  /**
+   * Refuse any request that isn't from Hasura, before detection (ADR-046): 405 for a
+   * non-POST, 500 when no secret is configured, 401 for a wrong or missing header. Pair
+   * it with `forward_client_headers: false` on the action, so the header can only have
+   * come from Hasura.
+   */
+  passphrase?: HasuraPassphraseCheck;
+};
 
 /**
  * The `hasuraAction` request/response source adapter plus its authoring helpers (§7.2, ADR-026).
- * Also CALLABLE as a factory (ADR-039.2): `createEventKit(hasuraAction, { tokenSessionVariables })`
- * configures inbound token discovery (actions carry tokens on session variables only).
+ * Also CALLABLE as a factory (ADR-039.2): `createEventKit(hasuraAction({ tokenSessionVariables, passphrase }))`
+ * configures inbound token discovery (actions carry tokens on session variables only) and
+ * the passphrase check (ADR-046).
  */
 export interface HasuraActionSource extends EventKitPlugin {
   (config?: HasuraActionConfig): EventKitPlugin;
