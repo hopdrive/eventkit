@@ -294,10 +294,12 @@ Generic and config-driven, registered via `kit.use(plugin, config?)`. I/O plugin
 `invocations.context_data` and the source payload to `source_event_payload`. Before any
 sink sees them (every write: job-start, periodic and final):
 
-- **Sensitive headers and query params are redacted.** The key stays, the value becomes
-  `'[redacted]'`. Default denylist (case-insensitive): `passphrase`, `authorization`,
-  `proxy-authorization`, `cookie`, `set-cookie`, and any name containing `secret`,
-  `signature`, `token` (except `x-hasura-tracking-token`), `api-key` or `apikey`.
+- **Sensitive headers and query params are redacted**, and so is any other key in `meta`
+  with a sensitive name, at any depth (nested objects and arrays included). The key
+  stays, the value becomes `'[redacted]'`. Default denylist (case-insensitive):
+  `passphrase`, `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, and any
+  name containing `secret`, `signature`, `token` (except `x-hasura-tracking-token`),
+  `password`, `passwd` or `key` (so `x-api-key` and `apikey`).
 - **`rawBody` is not stored** unless you pass `captureRawBody: true` (e.g. to debug a
   webhook signature). It stays on `meta`, so signature verification is unaffected.
 - **`source_event_payload` is never left out** (the column is `jsonb NOT NULL`). With
@@ -307,7 +309,7 @@ sink sees them (every write: job-start, periodic and final):
 kit.use(observability, {
   sink,
   redact: {
-    headers: ['x-partner-key', /^x-acme-/], // added to the defaults
+    headers: ['x-partner-account', /^x-acme-/], // added to the defaults
     // extendDefaults: false,               // replace the defaults instead
     payload: p => ({ ...p, accountNumber: '[redacted]' }), // stored copy only
   },

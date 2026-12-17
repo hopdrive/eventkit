@@ -130,7 +130,8 @@ describe('observability redaction: defaults', () => {
     for (const name of [
       'passphrase', 'Passphrase', 'authorization', 'proxy-authorization', 'cookie', 'set-cookie',
       'x-hasura-admin-secret', 'X-Hasura-Webhook-Secret', 'x-request-signature-sha-256', 'stripe-signature',
-      'x-auth-token', 'token', 'x-api-key', 'apikey',
+      'x-auth-token', 'token', 'x-api-key', 'apikey', 'X-API-Key', 'key', 'x-functions-key',
+      'password', 'x-db-password', 'Passwd',
     ]) {
       expect(isDefaultSensitiveName(name), name).toBe(true);
     }
@@ -303,12 +304,23 @@ describe('redactRequestMeta (unit)', () => {
     expect(REDACTED).toBe('[redacted]');
   });
 
-  it('only headers and query are redacted; other meta keys pass through untouched', () => {
-    const replay = { of: 'inv-1', token: 'not-a-header' };
-    expect(redactRequestMeta({ headers: { authorization: FAKE_BEARER }, replay, rawBody }, opts)).toEqual({
+  it('redacts sensitive keys in other meta keys too, and passes the rest through untouched', () => {
+    const replay = { of: 'inv-1', token: 'fake-replay-token' };
+    expect(redactRequestMeta({ headers: { authorization: FAKE_BEARER }, replay, method: 'POST', rawBody }, opts)).toEqual({
       headers: { authorization: REDACTED },
-      replay,
+      replay: { of: 'inv-1', token: REDACTED },
+      method: 'POST',
     });
+  });
+
+  it('a cycle in meta is copied as a cycle, without the secret and without touching the original', () => {
+    const inner: Record<string, unknown> = { authorization: FAKE_BEARER };
+    inner['self'] = inner;
+    const meta = { headers: { 'content-type': 'application/json' }, inner };
+    const out = redactRequestMeta(meta, opts) as { inner: Record<string, unknown> };
+    expect(out.inner['authorization']).toBe(REDACTED);
+    expect(out.inner['self']).toBe(out.inner);
+    expect(inner['authorization']).toBe(FAKE_BEARER);
   });
 
   it('returns a meta that is not a plain object as is', () => {
@@ -322,5 +334,108 @@ describe('redactRequestMeta (unit)', () => {
     const list = ['authorization'];
     expect(redactRequestMeta({ headers: list, query: 'token=x', rawBody }, opts)).toEqual({ headers: list, query: 'token=x' });
     expect(redactRequestMeta({ headers: null }, opts)).toEqual({ headers: null });
+  });
+});
+
+// Bug #11392 (hopdrive/sdk): services stored Hasura's `passphrase` and callers' bearer
+// tokens in `context_data`. These pin the list that bug asked for, as the stored record
+// shows it, with the header names in the case they arrive in.
+describe('observability redaction: the stored record (sdk #11392)', () => {
+  const FAKE_COOKIE = 'session=fake-cookie-5555';
+  const FAKE_SET_COOKIE = 'sid=fake-set-cookie-6666; HttpOnly';
+  const FAKE_CLIENT_SECRET = 'fake-client-secret-7777';
+  const FAKE_ACCESS_TOKEN = 'fake-access-token-8888';
+  const FAKE_API_KEY = 'fake-api-key-9999';
+  const FAKE_PASSWORD = 'fake-password-aaaa';
+  const ALL = [
+    FAKE_PASSPHRASE, FAKE_BEARER, FAKE_ADMIN_SECRET, FAKE_COOKIE, FAKE_SET_COOKIE,
+    FAKE_CLIENT_SECRET, FAKE_ACCESS_TOKEN, FAKE_API_KEY, FAKE_PASSWORD,
+  ];
+
+  async function storedContext(meta: Record<string, unknown>) {
+    const batches: ObservabilityBatch[] = [];
+    const kit = createEventKit(fakeSource())
+      .use(observability, { sink: (b: ObservabilityBatch) => void batches.push(structuredClone(b)), persistJobsAtStart: 'await' })
+      .registerEvents([okModule()]);
+    await kit.handle(payload, { meta });
+    return { batches, ctx: batches[batches.length - 1]!.invocation.context_data as Record<string, any> };
+  }
+
+  it('redacts each secret header, whatever its case, and keeps every other header as sent', async () => {
+    const harmless = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'hasura-graphql-engine/v2.40.0',
+      'x-hasura-role': 'driver',
+      'x-hasura-user-id': '42',
+      'x-hasura-tracking-token': 'svc|corr|job',
+      host: 'lanes.hopdrive.io',
+      accept: '*/*',
+    };
+    const { batches, ctx } = await storedContext({
+      headers: {
+        Passphrase: FAKE_PASSPHRASE,
+        Authorization: FAKE_BEARER,
+        Cookie: FAKE_COOKIE,
+        'Set-Cookie': FAKE_SET_COOKIE,
+        'X-Hasura-Admin-Secret': FAKE_ADMIN_SECRET,
+        'x-client-secret': FAKE_CLIENT_SECRET,
+        'X-Access-Token': FAKE_ACCESS_TOKEN,
+        'x-api-key': FAKE_API_KEY,
+        'x-db-password': FAKE_PASSWORD,
+        ...harmless,
+      },
+      query: { page: '2' },
+    });
+
+    expect(ctx['headers']).toEqual({
+      Passphrase: REDACTED,
+      Authorization: REDACTED,
+      Cookie: REDACTED,
+      'Set-Cookie': REDACTED,
+      'X-Hasura-Admin-Secret': REDACTED,
+      'x-client-secret': REDACTED,
+      'X-Access-Token': REDACTED,
+      'x-api-key': REDACTED,
+      'x-db-password': REDACTED,
+      ...harmless,
+    });
+    expect(ctx['query']).toEqual({ page: '2' });
+    // every write, not just the final one
+    const wire = JSON.stringify(batches);
+    for (const secret of ALL) expect(wire).not.toContain(secret);
+  });
+
+  it('redacts secrets nested anywhere in meta: objects, arrays, and multi-value headers', async () => {
+    const { batches, ctx } = await storedContext({
+      headers: { 'set-cookie': [FAKE_SET_COOKIE, 'other=fake'], 'content-type': 'application/json' },
+      query: { apiKey: FAKE_API_KEY, page: '2' },
+      method: 'POST',
+      forwarded: {
+        hop: 1,
+        headers: { authorization: FAKE_BEARER, 'x-request-id': 'req-1' },
+        upstream: [
+          { name: 'hasura', headers: { passphrase: FAKE_PASSPHRASE, 'content-type': 'application/json' } },
+          { name: 'proxy', credentials: { password: FAKE_PASSWORD, user: 'svc' } },
+        ],
+      },
+      client: { session: { 'x-hasura-admin-secret': FAKE_ADMIN_SECRET, accessToken: FAKE_ACCESS_TOKEN, cookie: FAKE_COOKIE } },
+    });
+
+    expect(ctx).toEqual({
+      headers: { 'set-cookie': REDACTED, 'content-type': 'application/json' },
+      query: { apiKey: REDACTED, page: '2' },
+      method: 'POST',
+      forwarded: {
+        hop: 1,
+        headers: { authorization: REDACTED, 'x-request-id': 'req-1' },
+        upstream: [
+          { name: 'hasura', headers: { passphrase: REDACTED, 'content-type': 'application/json' } },
+          { name: 'proxy', credentials: { password: REDACTED, user: 'svc' } },
+        ],
+      },
+      client: { session: { 'x-hasura-admin-secret': REDACTED, accessToken: REDACTED, cookie: REDACTED } },
+    });
+    const wire = JSON.stringify(batches);
+    for (const secret of ALL) expect(wire).not.toContain(secret);
   });
 });
