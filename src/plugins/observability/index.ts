@@ -155,10 +155,11 @@ export interface ObservabilityConfig {
   captureRawBody?: boolean;
   /**
    * What to strip before anything reaches the sink (`context_data`, `source_event_payload`,
-   * every flush). By default sensitive request headers and query params keep their key
-   * with the value `'[redacted]'`: `passphrase`, `authorization`, `proxy-authorization`,
-   * `cookie`, `set-cookie`, and any name containing `secret`, `signature`, `token` (except
-   * `x-hasura-tracking-token`), `api-key` or `apikey`. Add names with `redact.headers`,
+   * every flush). By default sensitive request headers, query params and any other key in
+   * `meta` (at any depth) keep their key with the value `'[redacted]'`: `passphrase`,
+   * `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, and any name containing
+   * `secret`, `signature`, `token` (except `x-hasura-tracking-token`), `password`, `passwd`
+   * or `key`. Add names with `redact.headers`,
    * replace the defaults with `extendDefaults: false`, and redact the payload with
    * `redact.payload`.
    */

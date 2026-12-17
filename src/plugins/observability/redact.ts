@@ -8,8 +8,9 @@
 // them. It only ever builds COPIES: the live `meta` is never touched.
 //
 // Defaults (a denylist, rawBody off):
-//   - a header or query param whose name is sensitive keeps its key with the value
-//     `REDACTED`, so a reader can still tell it was sent;
+//   - a header, query param or any other key in `meta` whose name is sensitive keeps
+//     its key with the value `REDACTED`, so a reader can still tell it was sent. This
+//     applies at every depth, so secrets inside nested objects and arrays are caught too;
 //   - `rawBody` is not stored unless the service opts in (`captureRawBody: true`);
 //   - `source_event_payload` is never left empty: when capture is off or a redactor
 //     removes it, a placeholder object is written (the column is `jsonb NOT NULL`).
@@ -37,7 +38,8 @@ export type RedactName = string | RegExp;
 
 export interface RedactConfig {
   /**
-   * Extra header names to redact (also matched against query-param names). Strings
+   * Extra header names to redact (also matched against query-param names and every
+   * other key in `meta`, at any depth). Strings
    * match the whole name, case-insensitively; a RegExp is tested against the lowercased
    * name; a function decides for itself (it gets the lowercased name). Added to the
    * defaults unless `extendDefaults` is false.
@@ -59,18 +61,20 @@ const TRACKING_TOKEN_HEADER = 'x-hasura-tracking-token';
 
 const DEFAULT_EXACT = new Set(['passphrase', 'authorization', 'proxy-authorization', 'cookie', 'set-cookie']);
 
+const DEFAULT_PARTS = ['secret', 'signature', 'token', 'password', 'passwd', 'key'];
+
 /**
  * The default denylist, applied to lowercased names:
  * `passphrase`, `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, and any
  * name containing `secret` (e.g. `x-hasura-admin-secret`), `signature`
  * (e.g. `x-request-signature-sha-256`), `token` (except `x-hasura-tracking-token`),
- * `api-key` or `apikey`.
+ * `password`, `passwd` or `key` (e.g. `x-api-key`, `apikey`).
  */
 export const isDefaultSensitiveName = (name: string): boolean => {
   const n = name.toLowerCase();
   if (DEFAULT_EXACT.has(n)) return true;
   if (n === TRACKING_TOKEN_HEADER) return false;
-  return ['secret', 'signature', 'token', 'api-key', 'apikey'].some(part => n.includes(part));
+  return DEFAULT_PARTS.some(part => n.includes(part));
 };
 
 const listMatcher = (names: RedactName[]): ((name: string) => boolean) => {
@@ -92,27 +96,49 @@ export const sensitiveNameMatcher = (config: RedactConfig = {}): ((name: string)
   };
 };
 
-const redactMap = (value: unknown, sensitive: (name: string) => boolean): unknown => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (!value || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+// A copy of `value` with the value of every sensitive key replaced, at any depth. Only
+// plain objects and arrays are walked; anything else (a Date, a class instance) is kept
+// as is. `copies` maps each original to its copy, so a cycle in `meta` stays a cycle in
+// the copy (safeSerialize marks it) instead of recursing forever or leaking the original.
+const redactDeep = (value: unknown, sensitive: (name: string) => boolean, copies: WeakMap<object, unknown>): unknown => {
+  if (!Array.isArray(value) && !isPlainObject(value)) return value;
+  const done = copies.get(value);
+  if (done !== undefined) return done;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    copies.set(value, out);
+    for (const item of value) out.push(redactDeep(item, sensitive, copies));
+    return out;
+  }
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = sensitive(k) ? REDACTED : v;
+  copies.set(value, out);
+  for (const [k, v] of Object.entries(value)) out[k] = sensitive(k) ? REDACTED : redactDeep(v, sensitive, copies);
   return out;
 };
 
 /**
- * The copy of `RequestContext.meta` to persist: sensitive `headers` and `query` entries
- * replaced with `REDACTED`, and `rawBody` dropped unless `captureRawBody`. Every other
- * key passes through. A non-object `meta` is returned as is.
+ * The copy of `RequestContext.meta` to persist: the value of every key with a sensitive
+ * name replaced with `REDACTED`, at any depth (`headers`, `query`, and anything else a
+ * platform or caller put on `meta`), and `rawBody` dropped unless `captureRawBody`. Every
+ * other value passes through. A non-object `meta` is returned as is.
  */
 export const redactRequestMeta = (
   meta: unknown,
   opts: { sensitive: (name: string) => boolean; captureRawBody: boolean },
 ): unknown => {
-  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return meta;
+  if (!isPlainObject(meta)) return meta;
+  const copies = new WeakMap<object, unknown>();
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(meta as Record<string, unknown>)) {
+  copies.set(meta, out);
+  for (const [k, v] of Object.entries(meta)) {
     if (k === 'rawBody' && !opts.captureRawBody) continue;
-    out[k] = k === 'headers' || k === 'query' ? redactMap(v, opts.sensitive) : v;
+    out[k] = opts.sensitive(k) ? REDACTED : redactDeep(v, opts.sensitive, copies);
   }
   return out;
 };
